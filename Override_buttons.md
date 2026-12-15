@@ -75,4 +75,5 @@ Add `<KEY>_LONG_PRESS` for a long-press action on that key. Supported keys are `
 - `"TEXT_DELETE"`
 - `"TEXT_ENTER"`
 
-`TEXT_SEND` receives the typed text as `$value`; the other two take no value.
+`TEXT_SEND` receives the typed text as `$value` and `TEXT_DELETE` the number of characters
+deleted as `$value`; `TEXT_ENTER` takes no value.

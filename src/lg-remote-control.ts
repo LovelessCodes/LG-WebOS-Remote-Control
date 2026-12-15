@@ -89,6 +89,11 @@ export class LgRemoteControl extends LitElement {
   declare private soundOutput: string;
   declare private output_entity: string;
   declare private _text_value: string;
+  private _text_synced = "";
+  private _text_syncing = false;
+  private _text_resync = false;
+  private _text_composing = false;
+  private _text_sync_promise: Promise<void> | undefined;
   private valueDisplayTimeout: ReturnType<typeof setTimeout> | undefined;
   private keyLongPressTimer: ReturnType<typeof setTimeout> | undefined;
   private keyLongPressStartedAt = 0;
@@ -177,6 +182,11 @@ export class LgRemoteControl extends LitElement {
     this.volume_value = 0;
     this.soundOutput = "";
     this._text_value = "";
+    this._text_synced = "";
+    this._text_syncing = false;
+    this._text_resync = false;
+    this._text_composing = false;
+    this._text_sync_promise = undefined;
     this._directionCtrl = new HoldRepeatController(
       () => this._repeatDelay,
       () => this._repeatInterval,
@@ -513,16 +523,13 @@ export class LgRemoteControl extends LitElement {
           spellcheck="false"
           .value=${this._text_value}
           @input=${(e: Event) => this._onTextInput(e)}
+          @compositionstart=${() => (this._text_composing = true)}
+          @compositionend=${() => {
+            this._text_composing = false;
+            void this._syncText();
+          }}
           @keydown=${(e: KeyboardEvent) => this._onTextKeyDown(e)}
         />
-        <button
-          type="button"
-          class="btn-keypad keypad-send"
-          aria-label="Send text"
-          @click=${() => this._sendText()}
-        >
-          <ha-icon icon="mdi:send" />
-        </button>
       </div>
       <div class="grid-container-keypad">
         ${["1", "2", "3", "4", "5", "6", "7", "8", "9"].map(
@@ -561,51 +568,113 @@ export class LgRemoteControl extends LitElement {
   }
   private _onTextInput(e: Event) {
     this._text_value = (e.target as HTMLInputElement).value;
+    if ((e as InputEvent).isComposing || this._text_composing) return;
+    void this._syncText();
   }
 
   private _onTextKeyDown(e: KeyboardEvent) {
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && !e.isComposing) {
       e.preventDefault();
-      this._enterText();
+      void this._enterText();
     }
   }
 
-  private _sendText() {
-    const text = this._text_value;
-    if (!text) return;
-    this._debugLog(`text send ${text.length} chars`);
-    this.callServiceFromConfig(
+  private _commonPrefixLength(a: string, b: string): number {
+    const max = Math.min(a.length, b.length);
+    let i = 0;
+    while (i < max && a[i] === b[i]) i++;
+    return i;
+  }
+
+  /*
+   * Types the input box into the TV as it changes, the way Glasshouse's
+   * keyboard box does: only the part that changed is sent, deleting what was
+   * removed before inserting the new suffix. Calls are awaited in order, so a
+   * later edit is folded into the next diff instead of racing the TV.
+   */
+  private _syncText(): Promise<void> {
+    if (this._text_composing) return Promise.resolve();
+    if (this._text_syncing) {
+      this._text_resync = true;
+      return this._text_sync_promise ?? Promise.resolve();
+    }
+    this._text_syncing = true;
+    this._text_sync_promise = (async () => {
+      try {
+        do {
+          this._text_resync = false;
+          await this._syncTextOnce();
+        } while (this._text_resync);
+      } finally {
+        this._text_syncing = false;
+        this._text_sync_promise = undefined;
+      }
+    })();
+    return this._text_sync_promise;
+  }
+
+  private async _syncTextOnce() {
+    const current = this._text_value;
+    if (current === this._text_synced) return;
+    const prefix = this._commonPrefixLength(this._text_synced, current);
+    const deleteCount = this._text_synced.length - prefix;
+    const text = current.slice(prefix);
+    if (deleteCount > 0) {
+      this._debugLog(`text delete ${deleteCount}`);
+      if (!(await this._textDelete(deleteCount))) return;
+      // These characters are gone from the TV's field even if the insert fails.
+      this._text_synced = this._text_synced.slice(0, prefix);
+    }
+    if (text) {
+      this._debugLog(`text send ${text.length} chars`);
+      if (!(await this._textInsert(text))) return;
+    }
+    this._text_synced = current;
+  }
+
+  private _textInsert(text: string): Promise<boolean> {
+    return this.callServiceFromConfig(
       "TEXT_SEND",
       "webostv.command",
       {
         entity_id: this.config.entity,
         command: "com.webos.service.ime/insertText",
-        payload: { text, replace: false },
+        payload: { text },
       },
       text,
     );
-    this._text_value = "";
+  }
+
+  private _textDelete(count: number): Promise<boolean> {
+    return this.callServiceFromConfig(
+      "TEXT_DELETE",
+      "webostv.command",
+      {
+        entity_id: this.config.entity,
+        command: "com.webos.service.ime/deleteCharacters",
+        payload: { count },
+      },
+      count,
+    );
   }
 
   private _deleteText() {
-    if (this._text_value) {
-      this._text_value = this._text_value.slice(0, -1);
-      return;
-    }
-    this.callServiceFromConfig("TEXT_DELETE", "webostv.command", {
-      entity_id: this.config.entity,
-      command: "com.webos.service.ime/deleteCharacters",
-      payload: { count: 1 },
-    });
+    if (!this._text_value) return;
+    this._text_value = this._text_value.slice(0, -1);
+    void this._syncText();
   }
 
-  private _enterText() {
-    if (this._text_value) this._sendText();
-    this.callServiceFromConfig("TEXT_ENTER", "webostv.command", {
+  private async _enterText() {
+    await this._syncText();
+    if (this._text_value !== this._text_synced) return;
+    const ok = await this.callServiceFromConfig("TEXT_ENTER", "webostv.command", {
       entity_id: this.config.entity,
       command: "com.webos.service.ime/sendEnterKey",
       payload: {},
     });
+    if (!ok) return;
+    this._text_value = "";
+    this._text_synced = "";
   }
 
   private _renderDpad(backgroundColor: string) {
@@ -1194,12 +1263,12 @@ export class LgRemoteControl extends LitElement {
     return 4;
   }
 
-  callServiceFromConfig(
+  async callServiceFromConfig(
     key: string,
     service: string,
     serviceData: Record<string, any>,
     substitution?: unknown,
-  ) {
+  ): Promise<boolean> {
     let serviceToUse = service;
     let serviceDataToUse = serviceData;
     if (this.config.keys && Object.prototype.hasOwnProperty.call(this.config.keys, key)) {
@@ -1226,7 +1295,7 @@ export class LgRemoteControl extends LitElement {
     const dot = serviceToUse.indexOf(".");
     if (dot === -1) {
       console.warn(`[lg-remote:${this.config?.entity}] invalid service string:`, serviceToUse);
-      return;
+      return false;
     }
     const domain = serviceToUse.slice(0, dot);
     const svc = serviceToUse.slice(dot + 1);
@@ -1235,9 +1304,15 @@ export class LgRemoteControl extends LitElement {
         `[lg-remote:${this.config?.entity}] invalid service domain/service:`,
         serviceToUse,
       );
-      return;
+      return false;
     }
-    this.hass.callService(domain, svc, serviceDataToUse);
+    try {
+      await this.hass.callService(domain, svc, serviceDataToUse);
+      return true;
+    } catch (err) {
+      console.warn(`[lg-remote:${this.config?.entity}] callService failed:`, err);
+      return false;
+    }
   }
 
   static getIcon(iconName: string) {

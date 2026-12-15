@@ -232,15 +232,18 @@ keys:
 ## Text input
 
 The `123` panel includes a text field. Focus a text field on the TV (for example a search box),
-type in the card, then press the send button or Enter. The card sends:
+then type in the card: every change is sent as you type, like Glasshouse's keyboard box. Only
+the changed part goes to the TV — removed characters are deleted first, then the new text is
+inserted. Backspace in an empty field sends nothing (so an app cannot treat it as Back), and
+Enter submits the text and clears the field. The card sends:
 
-- `TEXT_SEND` -> `com.webos.service.ime/insertText`
-- `TEXT_DELETE` -> `com.webos.service.ime/deleteCharacters`
+- `TEXT_SEND` -> `com.webos.service.ime/insertText` (with the new text)
+- `TEXT_DELETE` -> `com.webos.service.ime/deleteCharacters` (with the number of characters)
 - `TEXT_ENTER` -> `com.webos.service.ime/sendEnterKey`
 
-While there is staged text, backspace edits it locally; once it is empty, backspace deletes on
-the TV. The three keys can be remapped through `keys:`. `TEXT_SEND` receives the typed text as
-`$value` in an override's `data`.
+The three keys can be remapped through `keys:`. `TEXT_SEND` receives the typed text as
+`$value` and `TEXT_DELETE` the number of characters deleted as `$value` in an override's
+`data`.
 
 ## Color Management
 

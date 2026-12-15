@@ -126,13 +126,6 @@ export const remoteStyles = css`
     color: var(--remote-text-color);
     opacity: 0.6;
   }
-  .keypad-panel .keypad-send {
-    flex: 0 0 calc(var(--remotewidth)/7);
-    width: calc(var(--remotewidth)/7);
-    height: 100%;
-    border-radius: calc(var(--remotewidth)/20);
-    background-color: var(--remote-button-color);
-  }
   .grid-container-input,
   .grid-container-sound {
     display: grid;
